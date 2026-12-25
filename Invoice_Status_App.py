@@ -124,6 +124,33 @@ def normalize(value) -> str:
     return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 
+def make_unique_column_names(names: List[str]) -> List[str]:
+    """Return unique, readable column labels without dropping any columns."""
+    result = []
+    used = set()
+    counts = {}
+
+    for position, value in enumerate(names, start=1):
+        base = str(value).strip()
+        if not base or base.lower() == "nan":
+            base = f"Column {position}"
+
+        if base not in used:
+            candidate = base
+            counts[base] = 1
+        else:
+            counts[base] = counts.get(base, 1) + 1
+            candidate = f"{base}_{counts[base]}"
+            while candidate in used:
+                counts[base] += 1
+                candidate = f"{base}_{counts[base]}"
+
+        used.add(candidate)
+        result.append(candidate)
+
+    return result
+
+
 def find_column(headers: List[str], aliases: List[str]) -> int:
     normalized_headers = [normalize(item) for item in headers]
     normalized_aliases = [normalize(item) for item in aliases]
@@ -187,7 +214,8 @@ def read_workbook(uploaded_file) -> Tuple[Dict[str, pd.DataFrame], bytes]:
 def prepare_category(key: str, source: pd.DataFrame, sheet_name: str) -> dict:
     config = CATEGORY_CONFIG[key]
     frame = source.copy().fillna("")
-    frame.columns = [str(column).strip() for column in frame.columns]
+    # Make source labels unique before any column-based processing.
+    frame.columns = make_unique_column_names(list(frame.columns))
 
     if frame.empty:
         headers = list(frame.columns)
@@ -211,10 +239,16 @@ def prepare_category(key: str, source: pd.DataFrame, sheet_name: str) -> dict:
             best_score = score
             best_row = row_index
 
-    new_headers = []
+    raw_headers = []
     for index, value in enumerate(frame.iloc[best_row].tolist()):
         text = str(value).strip()
-        new_headers.append(text if text and text.lower() != "nan" else f"Column {index + 1}")
+        raw_headers.append(
+            text if text and text.lower() != "nan" else f"Column {index + 1}"
+        )
+
+    # Excel files sometimes repeat header labels. Keep every column, but
+    # rename repeated labels as Name_2, Name_3, etc. before assigning them.
+    new_headers = make_unique_column_names(raw_headers)
 
     frame = frame.iloc[best_row + 1:].copy()
     frame.columns = new_headers
@@ -742,8 +776,15 @@ else:
                 add_candidate(category)
 
         if not filtered_data.empty:
+            # Select only existing, uniquely named columns for Streamlit/Arrow.
+            visible_columns = [
+                column for column in category["display_columns"]
+                if column in filtered_data.columns
+            ]
+            table_data = filtered_data.loc[:, visible_columns].copy()
+            table_data.columns = make_unique_column_names(list(table_data.columns))
             st.dataframe(
-                filtered_data[category["display_columns"]].head(MAX_ROWS),
+                table_data.head(MAX_ROWS),
                 use_container_width=True,
                 hide_index=True,
                 height=480,
