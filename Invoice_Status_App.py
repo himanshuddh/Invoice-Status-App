@@ -1,204 +1,348 @@
+
 # =============================================================================
 # INVOICE STATUS APPLICATION
-# Python + Streamlit recreation of the supplied Invoice Status HTML portal.
+# Python + Streamlit application for TA and Orix invoice management.
 # =============================================================================
 
+
 # %% 01. IMPORTS AND CONFIGURATION
-# Purpose: Load the libraries used for the interface, Excel processing and data.
+# Purpose: Import libraries and configure the Streamlit application.
+
 import io
 import re
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
 
+
 APP_TITLE = "Invoice Status"
-MAX_ROWS = 2000
-st.set_page_config(page_title=APP_TITLE, page_icon="🧾", layout="wide")
+MAX_ROWS = 5000
+
+EXPECTED_SHEETS = {
+    "ta": "TA Invoices",
+    "orix": "Orix Invoices",
+}
+
+st.set_page_config(
+    page_title=APP_TITLE,
+    page_icon="🧾",
+    layout="wide"
+)
+
 
 # %% 02. APPLICATION STYLING
-# Purpose: Apply the dark navy theme, compact tables and grey/white row headers.
+# Purpose: Apply a clean white theme and improve table readability.
+
 st.markdown("""
 <style>
-.stApp { background:#192434; color:#edf3fc; }
-[data-testid="stSidebar"] { background:#101624; }
-.block-container { padding-top:1.1rem; padding-bottom:2rem; }
-[data-testid="stDataFrame"] { border:1px solid #34445b; border-radius:10px; }
-div[data-testid="stMetric"] { background:#202d40; border:1px solid #34445b;
-  padding:10px 14px; border-radius:10px; }
-section[data-testid="stSidebar"] button { border-radius:9px; }
-div.stButton > button, div.stDownloadButton > button, div.stFormSubmitButton > button {
-  border-radius:9px; border:1px solid #34445b; }
-hr { border-color:#34445b; }
+.stApp {
+    background-color: #f7f9fc;
+    color: #172033;
+}
+[data-testid="stSidebar"] {
+    background-color: #ffffff;
+    border-right: 1px solid #e5eaf1;
+}
+.block-container {
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+}
+[data-testid="stMetric"] {
+    background: #ffffff;
+    border: 1px solid #e1e7ef;
+    padding: 12px;
+    border-radius: 10px;
+}
+[data-testid="stDataFrame"] {
+    border: 1px solid #e1e7ef;
+    border-radius: 8px;
+}
+div.stButton > button,
+div.stDownloadButton > button,
+div.stFormSubmitButton > button {
+    border-radius: 8px;
+}
+h1, h2, h3 {
+    color: #172b4d;
+}
 </style>
 """, unsafe_allow_html=True)
 
-# %% 03. INVOICE CATEGORY DEFINITIONS
-# Purpose: Identify the relevant workbook sheets and their important columns.
-CONFIG = {
-    "ta": {
-        "label": "TA Invoices", "sheet": r"(^|[^a-z])ta([^a-z]|$)|travel",
-        "columns": [
-            ["seller", "sellername", "vendor"],
-            ["invoicenumber", "invoiceno", "invoicenum"],
-            ["invoicedate", "invdate", "dateofinvoice", "billdate"],
-            ["totalamount", "totalamt", "totalinvoiceamount", "invoiceamount", "invoicevalue", "totalvalue", "amount", "total"],
-            ["empcode", "employeecode", "empid"],
-            ["empname", "employeename"],
-            ["companyname", "company"],
-            ["tenurecompleted", "tenuredays", "tenure"],
-            ["employeestatus", "empstatus"],
-            ["paymentstatus"],
-        ],
-        "link": 1, "editable": ["paymentstatus", "employeestatus"],
-    },
-    "orix": {
-        "label": "Orix Car Lease", "sheet": r"orix",
-        "columns": [
-            ["company"], ["chargename", "charge"], ["username", "user"],
-            ["invoicenumber", "invoiceno", "invoicenum"], ["invoicedate"],
-            ["expensemonth"], ["billamount"], ["invoicestatus"], ["remarks", "remark"],
-        ],
-        "link": 3, "editable": [],
-    },
-    "hrbp": {"label": "HRBP Invoices", "sheet": r"hrbp", "first": 9, "link": 0, "editable": []},
-    "other": {"label": "Other Invoices", "sheet": r"other", "first": 9, "link": 0, "editable": []},
-}
-ORDER = ["ta", "orix", "hrbp", "other"]
-FILTER_ALIASES = [["companyname", "company"], ["seller", "sellername", "vendor"],
-                  ["employeestatus", "empstatus"], ["paymentstatus"]]
 
-# %% 04. GENERAL DATA-HELPER FUNCTIONS
-# Purpose: Normalize column names and locate columns despite common header variations.
+# %% 03. COLUMN ALIASES AND CATEGORY SETTINGS
+# Purpose: Identify important columns even when Excel headers have variations.
+
+TA_COLUMN_ALIASES = [
+    ["seller", "sellername", "vendor"],
+    ["invoiceno", "invoicenumber", "invoicenum"],
+    ["monthofexpense", "expensemonth"],
+    ["invoicedate", "invdate", "dateofinvoice"],
+    ["totalamt", "totalamount", "invoiceamount", "totalinvoiceamount"],
+    ["paymentstatus"],
+    ["empcode", "employeecode", "empid"],
+    ["empname", "employeename"],
+    ["companyname", "company"],
+    ["joiningdate", "dateofjoining"],
+    ["leavingdate", "dateofleaving"],
+    ["tenurecompleted", "tenuredays", "tenure"],
+    ["employeestatus", "empstatus"],
+    ["adjustedagainst"],
+    ["remarks", "remark"],
+    ["paidondate", "paiddate"],
+    ["transactionnumber", "transactionno", "utrnumber"],
+]
+
+TA_EDITABLE_ALIASES = [
+    ["paymentstatus"],
+    ["employeestatus"],
+    ["remarks"],
+]
+
+FILTER_ALIASES = [
+    ["companyname", "company"],
+    ["seller", "sellername", "vendor"],
+    ["employeestatus", "empstatus"],
+    ["paymentstatus"],
+]
+
+
+# %% 04. GENERAL HELPER FUNCTIONS
+# Purpose: Normalize headers, find columns and safely convert numeric values.
+
 def normalize(value) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(value or "").lower())
+    return re.sub(r"[^a-z0-9]", "", str(value).lower().strip())
 
 
 def find_column(headers: List[str], aliases: List[str]) -> int:
     normalized = [normalize(h) for h in headers]
-    for alias in aliases:
-        if normalize(alias) in normalized:
-            return normalized.index(normalize(alias))
+
     for alias in aliases:
         key = normalize(alias)
-        if len(key) < 4:
-            continue
-        for index, header in enumerate(normalized):
-            if key in header:
-                return index
+        if key in normalized:
+            return normalized.index(key)
+
+    for alias in aliases:
+        key = normalize(alias)
+        if len(key) >= 4:
+            for index, header in enumerate(normalized):
+                if key in header:
+                    return index
+
     return -1
 
 
-def number(value) -> float:
-    text = re.sub(r"[^0-9.\-]", "", str(value or ""))
+def safe_number(value) -> float:
+    text = re.sub(r"[^0-9.\-]", "", str(value))
     try:
         return float(text) if text else 0.0
     except ValueError:
         return 0.0
 
 
-def unique_sheet_map(sheet_names: List[str]) -> Dict[str, str]:
-    """Match named sheets first; assign remaining sheets in the portal's order."""
-    result, used = {}, set()
-    for key in ORDER:
-        pattern = CONFIG[key]["sheet"]
-        for sheet in sheet_names:
-            if sheet not in used and re.search(pattern, sheet, re.I):
-                result[key] = sheet
-                used.add(sheet)
-                break
-    remaining = [name for name in sheet_names if name not in used]
-    for key in ORDER:
-        if key not in result and remaining:
-            result[key] = remaining.pop(0)
+def unique_headers(values) -> List[str]:
+    """Create non-empty, unique column names."""
+    result = []
+    used = {}
+
+    for index, value in enumerate(values):
+        name = str(value).strip()
+
+        if not name or name.lower() == "nan":
+            name = f"Column {index + 1}"
+
+        if name in used:
+            used[name] += 1
+            name = f"{name}_{used[name]}"
+        else:
+            used[name] = 1
+
+        result.append(name)
+
     return result
 
-# %% 05. EXCEL FILE UPLOAD AND WORKBOOK READING
-# Purpose: Read .xlsx/.xlsm/.xls/.csv files and retain all source worksheets in memory.
-def read_workbook(uploaded_file) -> Tuple[Dict[str, pd.DataFrame], bytes]:
-    raw = uploaded_file.getvalue()
-    filename = uploaded_file.name.lower()
-    if filename.endswith(".csv"):
-        sheets = {"CSV Data": pd.read_csv(io.BytesIO(raw), dtype=str).fillna("")}
-    else:
-        book = pd.ExcelFile(io.BytesIO(raw))
-        sheets = {
-            sheet: pd.read_excel(book, sheet_name=sheet, dtype=str).fillna("")
-            for sheet in book.sheet_names
-        }
-    return sheets, raw
+
+# %% 05. HEADER ROW DETECTION
+# Purpose: Detect the actual header row in an Excel worksheet.
+
+def detect_header_row(raw_df: pd.DataFrame, category: str) -> int:
+    if raw_df.empty:
+        return 0
+
+    best_row = 0
+    best_score = -1
+
+    aliases = (
+        TA_COLUMN_ALIASES
+        if category == "ta"
+        else [
+            ["company"],
+            ["username", "user"],
+            ["invoiceno", "invoicenumber"],
+            ["invoicedate"],
+            ["expensemonth"],
+            ["billamount"],
+            ["invoicestatus"],
+        ]
+    )
+
+    for row_index in range(min(15, len(raw_df))):
+        values = [
+            normalize(value)
+            for value in raw_df.iloc[row_index].tolist()
+        ]
+
+        score = 0
+        for group in aliases:
+            if find_column(values, group) >= 0:
+                score += 1
+
+        non_empty = sum(1 for value in values if value)
+        score += min(non_empty, 5) * 0.1
+
+        if score > best_score:
+            best_score = score
+            best_row = row_index
+
+    return best_row
 
 
-# %% 06. CATEGORY DATA PREPARATION
-# Purpose: Detect header rows, standardize records and prepare search/filter/edit metadata.
-def prepare_category(key: str, source: pd.DataFrame, sheet_name: str) -> dict:
-    cfg = CONFIG[key]
-    frame = source.copy().fillna("").astype(str)
-    frame.columns = [str(c).strip() for c in frame.columns]
-    if frame.empty:
-        return {"key": key, "sheet": sheet_name, "data": frame, "columns": list(frame.columns)}
+# %% 06. EXCEL WORKBOOK READING
+# Purpose: Read both expected worksheets without assuming their header position.
 
-    header_row = 0
-    if "columns" in cfg:
-        best_score = -1
-        for row_index in range(min(10, len(frame))):
-            possible = [normalize(v) for v in frame.iloc[row_index].tolist()]
-            score = sum(find_column(possible, aliases) >= 0 for aliases in cfg["columns"])
-            if score > best_score:
-                best_score, header_row = score, row_index
-        new_headers = [str(v).strip() if str(v).strip() else f"Column {i+1}"
-                       for i, v in enumerate(frame.iloc[header_row].tolist())]
-        frame = frame.iloc[header_row + 1:].copy()
-        frame.columns = new_headers
-    else:
-        frame = frame.iloc[:].copy()
+def read_workbook(uploaded_file):
+    raw_bytes = uploaded_file.getvalue()
 
-    # Add fields that the original portal creates when they are absent.
-    if key in ("ta", "orix"):
-        for optional in (["Paid on Date", "Transaction Number", "Remarks"] if key == "ta"
-                         else ["Paid on", "Transaction Number"]):
-            if find_column(list(frame.columns), [normalize(optional)]) < 0:
-                frame[optional] = ""
+    excel = pd.ExcelFile(io.BytesIO(raw_bytes))
+    available_sheets = excel.sheet_names
 
-    frame = frame.reset_index(drop=True)
-    headers = list(frame.columns)
-    if "columns" in cfg:
-        display_columns = []
-        for aliases in cfg["columns"]:
-            index = find_column(headers, aliases)
-            if index >= 0 and headers[index] not in display_columns:
-                display_columns.append(headers[index])
-        if not display_columns:
-            display_columns = headers[:min(cfg.get("first", 9), len(headers))]
-    else:
-        display_columns = headers[:min(cfg.get("first", 9), len(headers))]
+    missing = [
+        sheet for sheet in EXPECTED_SHEETS.values()
+        if sheet not in available_sheets
+    ]
+
+    if missing:
+        raise ValueError(
+            "Required worksheet(s) not found: "
+            + ", ".join(missing)
+            + ". Please check the exact Excel sheet names."
+        )
+
+    categories = {}
+    original_sheets = {}
+
+    for key, sheet_name in EXPECTED_SHEETS.items():
+        raw_df = pd.read_excel(
+            excel,
+            sheet_name=sheet_name,
+            header=None,
+            dtype=str
+        ).fillna("")
+
+        original_sheets[sheet_name] = raw_df
+
+        if raw_df.empty:
+            categories[key] = {
+                "key": key,
+                "sheet": sheet_name,
+                "data": pd.DataFrame(),
+                "headers": [],
+                "display_columns": [],
+                "editable_columns": [],
+                "filter_columns": [],
+                "link_column": None,
+            }
+            continue
+
+        header_row = detect_header_row(raw_df, key)
+
+        headers = unique_headers(raw_df.iloc[header_row].tolist())
+
+        data = raw_df.iloc[header_row + 1:].copy()
+        data.columns = headers
+        data = data.reset_index(drop=True)
+
+        # Remove completely empty records.
+        data = data.replace("nan", "").fillna("")
+        data = data[
+            data.astype(str).apply(
+                lambda row: any(value.strip() for value in row),
+                axis=1
+            )
+        ].reset_index(drop=True)
+
+        categories[key] = prepare_category(
+            key,
+            data,
+            sheet_name
+        )
+
+    return categories, original_sheets, raw_bytes
+
+
+# %% 07. CATEGORY DATA PREPARATION
+# Purpose: Keep every Excel column visible and identify editable/filter columns.
+
+def prepare_category(
+    key: str,
+    data: pd.DataFrame,
+    sheet_name: str
+) -> dict:
+
+    headers = list(data.columns)
 
     editable_columns = []
+    filter_columns = []
+
     if key == "ta":
-        for aliases in cfg["editable"]:
-            index = find_column(headers, [aliases])
+        for aliases in TA_EDITABLE_ALIASES:
+            index = find_column(headers, aliases)
             if index >= 0:
                 editable_columns.append(headers[index])
 
-    filter_columns = []
     for aliases in FILTER_ALIASES:
         index = find_column(headers, aliases)
-        if index >= 0 and headers[index] not in filter_columns:
+        if index >= 0:
             filter_columns.append(headers[index])
 
-    link_index = cfg.get("link", 0)
-    link_column = headers[link_index] if link_index < len(headers) else (headers[0] if headers else None)
-    return {"key": key, "sheet": sheet_name, "data": frame, "headers": headers,
-            "display_columns": display_columns, "editable_columns": editable_columns,
-            "filter_columns": filter_columns, "link_column": link_column}
+    link_index = find_column(
+        headers,
+        ["invoiceno", "invoicenumber", "invoicenum"]
+    )
+
+    if link_index < 0:
+        link_index = 0 if headers else -1
+
+    link_column = headers[link_index] if link_index >= 0 else None
+
+    # Display every column, not just a selected subset.
+    display_columns = headers.copy()
+
+    return {
+        "key": key,
+        "sheet": sheet_name,
+        "data": data.copy(),
+        "headers": headers,
+        "display_columns": display_columns,
+        "editable_columns": editable_columns,
+        "filter_columns": filter_columns,
+        "link_column": link_column,
+    }
 
 
-# %% 07. SESSION-STATE INITIALIZATION
-# Purpose: Keep the uploaded workbook, edits and selected invoice between Streamlit reruns.
+# %% 08. SESSION STATE INITIALIZATION
+# Purpose: Preserve uploaded data and edits during Streamlit reruns.
+
 def initialize_state():
-    defaults = {"workbook": None, "raw_excel": None, "filename": "", "categories": {},
-                "active_category": "ta", "selected_row": None, "search_text": "",
-                "search_column": "All Columns", "theme": "Dark Navy"}
+    defaults = {
+        "categories": {},
+        "original_sheets": {},
+        "raw_excel": None,
+        "filename": "",
+        "active_category": "ta",
+        "search_text": "",
+    }
+
     for key, value in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = value
@@ -206,302 +350,606 @@ def initialize_state():
 
 initialize_state()
 
-# %% 08. WORKBOOK LOADING AND CATEGORY NAVIGATION
-# Purpose: Create the four invoice categories and their related summary pages.
+
+# %% 09. SIDEBAR AND EXCEL UPLOAD
+# Purpose: Upload the workbook and navigate between the two invoice sheets.
+
 st.sidebar.title("Invoice Status")
 st.sidebar.caption("HR Operations Portal")
-upload = st.sidebar.file_uploader("Upload Excel invoice file", type=["xlsx", "xlsm", "xls", "csv"])
+
+upload = st.sidebar.file_uploader(
+    "Upload Excel invoice file",
+    type=["xlsx", "xlsm", "xls"]
+)
+
 if upload is not None and upload.name != st.session_state.filename:
     try:
-        all_sheets, raw = read_workbook(upload)
-        mapping = unique_sheet_map(list(all_sheets.keys()))
-        categories = {}
-        for category in ORDER:
-            if category in mapping:
-                categories[category] = prepare_category(category, all_sheets[mapping[category]], mapping[category])
-        st.session_state.workbook = all_sheets
-        st.session_state.raw_excel = raw
-        st.session_state.filename = upload.name
+        categories, original_sheets, raw_bytes = read_workbook(upload)
+
         st.session_state.categories = categories
-        st.session_state.active_category = next(iter(categories), "ta")
-        st.session_state.selected_row = None
-        st.success(f"Loaded: {upload.name}")
+        st.session_state.original_sheets = original_sheets
+        st.session_state.raw_excel = raw_bytes
+        st.session_state.filename = upload.name
+        st.session_state.search_text = ""
+
+        st.success(f"Successfully loaded: {upload.name}")
+
     except Exception as exc:
-        st.error(f"Could not read the workbook: {exc}")
+        st.error(f"Unable to load Excel file: {exc}")
+
 
 st.sidebar.divider()
-nav_options = {CONFIG[k]["label"]: k for k in ORDER if k in st.session_state.categories}
-if "ta" in st.session_state.categories:
-    nav_options["TA-Invoice Summary"] = "tasum"
-if "orix" in st.session_state.categories:
-    nav_options["Orix Summary"] = "sum"
-if nav_options:
-    current_key = st.session_state.active_category
-    current_label = next((label for label, key in nav_options.items() if key == current_key), list(nav_options)[0])
-    selected_label = st.sidebar.radio("Invoice Type", list(nav_options),
-                                      index=list(nav_options).index(current_label))
-    active = nav_options[selected_label]
-    st.session_state.active_category = active
-else:
-    active = None
 
-# %% 09. SEARCH, CASCADING FILTERS AND RESULT TABLE
-# Purpose: Search all columns or one selected column, then apply sequential dropdown filters.
+if st.session_state.categories:
+    navigation = {
+        "TA Invoices": "ta",
+        "Orix Invoices": "orix",
+    }
+
+    selected_label = st.sidebar.radio(
+        "Invoice Type",
+        list(navigation.keys()),
+        index=0 if st.session_state.active_category == "ta" else 1
+    )
+
+    st.session_state.active_category = navigation[selected_label]
+
+
+# %% 10. SEARCH AND FILTER FUNCTIONS
+# Purpose: Search all columns or a selected column and apply filters.
+
 def get_filtered_data(category: dict) -> pd.DataFrame:
     data = category["data"].copy()
     headers = category["headers"]
-    search_col = st.session_state.get("search_column", "All Columns")
-    query = st.session_state.get("search_text", "").strip().lower()
+
+    query = st.session_state.get("search_text", "").strip()
+
+    search_column = st.session_state.get(
+        f"search_column_{category['key']}",
+        "All Columns"
+    )
+
     if query:
-        columns = headers if search_col == "All Columns" else [search_col]
+        columns = (
+            headers
+            if search_column == "All Columns"
+            else [search_column]
+        )
+
         mask = pd.Series(False, index=data.index)
+
         for col in columns:
-            mask |= data[col].astype(str).str.lower().str.contains(re.escape(query), na=False)
+            mask |= data[col].astype(str).str.contains(
+                re.escape(query),
+                case=False,
+                na=False
+            )
+
         data = data[mask]
+
     for col in category["filter_columns"]:
-        options = sorted([v for v in data[col].dropna().astype(str).unique() if v.strip()], key=str.lower)
-        chosen = st.selectbox(f"Filter: {col}", ["All"] + options, key=f"filter_{category['key']}_{normalize(col)}")
+        options = sorted(
+            [
+                value for value in data[col].astype(str).unique()
+                if value.strip()
+            ],
+            key=str.lower
+        )
+
+        chosen = st.selectbox(
+            f"Filter: {col}",
+            ["All"] + options,
+            key=f"filter_{category['key']}_{normalize(col)}"
+        )
+
         if chosen != "All":
             data = data[data[col].astype(str) == chosen]
+
     return data
 
 
-# %% 10. INVOICE DETAILS AND RECORD UPDATE
-# Purpose: Display all fields for the selected invoice and provide editable TA status fields.
+# %% 11. INVOICE DETAILS AND UPDATE
+# Purpose: View complete invoice information and update selected TA fields.
+
 def invoice_details(category: dict, row_index: int):
     data = category["data"]
-    if row_index < 0 or row_index >= len(data):
+
+    if row_index not in data.index:
         return
-    row = data.iloc[row_index]
-    title = str(row.get(category["link_column"], "Invoice Details"))
-    with st.expander(f"Invoice Details — {title}", expanded=True):
-        with st.form(f"edit_invoice_{category['key']}_{row_index}"):
+
+    row = data.loc[row_index]
+
+    title = (
+        str(row.get(category["link_column"], "Invoice Details"))
+        if category["link_column"]
+        else "Invoice Details"
+    )
+
+    with st.expander(
+        f"Invoice Details — {title}",
+        expanded=True
+    ):
+        with st.form(
+            f"edit_{category['key']}_{row_index}"
+        ):
             updated = {}
+
             for col in category["headers"]:
                 current = str(row.get(col, ""))
+
                 if col in category["editable_columns"]:
-                    choices = sorted(set(category["data"][col].astype(str).tolist()) |
-                                     ({"Upload Pending", "Uploaded", "Under Approval", "Credit Note Adjusted",
-                                       "Credit Note Received"} if normalize(col) == "paymentstatus" else
-                                      {"Replacement", "Tenure Completed"}), key=str.lower)
+                    if normalize(col) == "paymentstatus":
+                        choices = [
+                            "",
+                            "Upload Pending",
+                            "Uploaded",
+                            "Under Approval",
+                            "Credit Note Adjusted",
+                            "Credit Note Received",
+                            "Paid",
+                        ]
+                    elif normalize(col) == "employeestatus":
+                        choices = [
+                            "",
+                            "Replacement",
+                            "Tenure Completed",
+                        ]
+                    else:
+                        choices = ["", current]
+
                     if current and current not in choices:
-                        choices.insert(0, current)
-                    updated[col] = st.selectbox(col, [""] + choices,
-                                                index=([""] + choices).index(current) if current in choices else 0,
-                                                key=f"detail_{category['key']}_{row_index}_{normalize(col)}")
+                        choices.append(current)
+
+                    updated[col] = st.selectbox(
+                        col,
+                        choices,
+                        index=choices.index(current) if current in choices else 0
+                    )
                 else:
-                    updated[col] = st.text_input(col, value=current,
-                                                 key=f"detail_{category['key']}_{row_index}_{normalize(col)}")
-            if st.form_submit_button("Update", type="primary"):
-                for col, value in updated.items():
-                    category["data"].at[row_index, col] = value
-                st.session_state.categories[category["key"]] = category
-                st.success("Invoice updated in the working workbook. Download the Excel file to keep the changes.")
-                st.rerun()
+                    updated[col] = st.text_input(
+                        col,
+                        value=current
+                    )
 
+            submitted = st.form_submit_button(
+                "Update Invoice",
+                type="primary"
+            )
 
-# %% 11. ADD CANDIDATE RECORD
-# Purpose: Add a new TA invoice/candidate row using the same key fields as the HTML portal.
-def add_candidate(category: dict):
-    st.subheader("Add Candidate")
-    headers = category["headers"]
-    with st.form("add_candidate_form", clear_on_submit=True):
-        values = {}
-        for aliases, label in [(["seller", "sellername", "vendor"], "Seller"),
-                               (["invoicenumber", "invoiceno", "invoicenum"], "Invoice No"),
-                               (["totalamount", "totalamt", "invoiceamount", "amount", "total"], "Total Amount"),
-                               (["paymentstatus"], "Payment Status"),
-                               (["empcode", "employeecode", "empid"], "Emp-Code"),
-                               (["empname", "employeename"], "Emp-Name"),
-                               (["employeestatus", "empstatus"], "Employee Status"),
-                               (["remarks", "remark"], "Remarks")]:
-            index = find_column(headers, aliases)
-            if index < 0:
-                continue
-            col = headers[index]
-            if label in ("Payment Status", "Employee Status"):
-                default_choices = (["Upload Pending", "Uploaded", "Under Approval", "Credit Note Adjusted", "Credit Note Received"]
-                                   if label == "Payment Status" else ["Replacement", "Tenure Completed"])
-                values[col] = st.selectbox(label, [""] + sorted(set(category["data"][col].astype(str)) | set(default_choices)))
-            else:
-                values[col] = st.text_input(label)
-        submitted = st.form_submit_button("Add Candidate", type="primary")
-    if submitted:
-        seller_col = headers[find_column(headers, ["seller", "sellername", "vendor"])] if find_column(headers, ["seller", "sellername", "vendor"]) >= 0 else None
-        invoice_col = headers[find_column(headers, ["invoicenumber", "invoiceno", "invoicenum"])] if find_column(headers, ["invoicenumber", "invoiceno", "invoicenum"]) >= 0 else None
-        emp_col = headers[find_column(headers, ["empname", "employeename"])] if find_column(headers, ["empname", "employeename"]) >= 0 else None
-        if not (values.get(seller_col) and values.get(invoice_col) and values.get(emp_col)):
-            st.error("Seller, Invoice No and Emp-Name are required.")
-        else:
-            category["data"] = pd.concat([category["data"], pd.DataFrame([values])], ignore_index=True).fillna("")
-            st.session_state.categories["ta"] = category
-            st.success("Candidate added. Download the workbook to keep the new row.")
+        if submitted:
+            for col, value in updated.items():
+                category["data"].at[row_index, col] = value
+
+            st.session_state.categories[category["key"]] = category
+
+            st.success(
+                "Invoice updated. Download the workbook to save changes."
+            )
             st.rerun()
 
 
-# %% 12. TA INVOICE SUMMARY
-# Purpose: Summarize TA invoice counts, invoice amounts and employee tenure status by seller.
-def tenure_status(row: pd.Series, headers: List[str]) -> str:
-    tenure_index = find_column(headers, ["tenurecompleted", "tenuredays", "tenure"])
-    status_index = find_column(headers, ["employeestatus", "empstatus"])
-    tenure = str(row.iloc[tenure_index]) if tenure_index >= 0 else ""
-    if re.search(r"\d", tenure):
-        days = number(tenure)
-        if re.search(r"month|\bmo\b", tenure, re.I): days *= 30
-        elif re.search(r"year|\byr\b", tenure, re.I): days *= 365
-        return "Tenure Completed" if days >= 90 else "Replacement"
-    status = str(row.iloc[status_index]).lower() if status_index >= 0 else ""
-    if "replac" in status: return "Replacement"
-    if "tenure" in status: return "Tenure Completed"
-    return "No Tenure Data"
+# %% 12. ADD TA CANDIDATE
+# Purpose: Add a candidate record to the TA Invoices worksheet.
 
+def add_candidate(category: dict):
+    headers = category["headers"]
+
+    field_groups = [
+        (["seller", "sellername", "vendor"], "Seller"),
+        (["invoiceno", "invoicenumber"], "Invoice No"),
+        (["monthofexpense", "expensemonth"], "Month of Expense"),
+        (["invoicedate"], "Invoice Date"),
+        (["totalamt", "totalamount", "invoiceamount"], "Total Amt"),
+        (["paymentstatus"], "Payment Status"),
+        (["empcode", "employeecode"], "Emp-Code"),
+        (["empname", "employeename"], "Emp-Name"),
+        (["companyname", "company"], "Company Name"),
+        (["joiningdate"], "Joining Date"),
+        (["leavingdate"], "Leaving Date"),
+        (["tenurecompleted", "tenuredays"], "Tenure Completed"),
+        (["employeestatus", "empstatus"], "Employee Status"),
+        (["adjustedagainst"], "Adjusted Against"),
+        (["remarks", "remark"], "Remarks"),
+        (["paidondate", "paiddate"], "Paid on Date"),
+        (["transactionnumber", "transactionno"], "Transaction Number"),
+    ]
+
+    with st.form("add_ta_candidate", clear_on_submit=True):
+        values = {}
+
+        for aliases, label in field_groups:
+            index = find_column(headers, aliases)
+
+            if index < 0:
+                continue
+
+            col = headers[index]
+
+            if label == "Payment Status":
+                values[col] = st.selectbox(
+                    label,
+                    [
+                        "",
+                        "Upload Pending",
+                        "Uploaded",
+                        "Under Approval",
+                        "Credit Note Adjusted",
+                        "Credit Note Received",
+                        "Paid",
+                    ]
+                )
+            elif label == "Employee Status":
+                values[col] = st.selectbox(
+                    label,
+                    ["", "Replacement", "Tenure Completed"]
+                )
+            else:
+                values[col] = st.text_input(label)
+
+        submitted = st.form_submit_button(
+            "Add Candidate",
+            type="primary"
+        )
+
+    if submitted:
+        required_aliases = [
+            ["seller", "sellername", "vendor"],
+            ["invoiceno", "invoicenumber"],
+            ["empname", "employeename"],
+        ]
+
+        missing_required = any(
+            find_column(headers, aliases) < 0
+            or not values.get(headers[find_column(headers, aliases)], "").strip()
+            for aliases in required_aliases
+        )
+
+        if missing_required:
+            st.error(
+                "Seller, Invoice No and Emp-Name are required."
+            )
+            return
+
+        new_row = {
+            col: values.get(col, "")
+            for col in headers
+        }
+
+        category["data"] = pd.concat(
+            [
+                category["data"],
+                pd.DataFrame([new_row])
+            ],
+            ignore_index=True
+        )
+
+        st.session_state.categories["ta"] = category
+
+        st.success("New candidate added successfully.")
+        st.rerun()
+
+
+# %% 13. TA INVOICE SUMMARY
+# Purpose: Summarize invoice counts, total amount and employee status.
 
 def show_ta_summary(category: dict):
-    df, headers = category["data"], category["headers"]
-    seller_i = find_column(headers, ["seller", "sellername", "vendor"])
-    invoice_i = find_column(headers, ["invoicenumber", "invoiceno", "invoicenum"])
-    amount_i = find_column(headers, ["totalamount", "totalamt", "invoiceamount", "amount", "total"])
-    empcode_i = find_column(headers, ["empcode", "employeecode", "empid"])
-    empname_i = find_column(headers, ["empname", "employeename"])
-    if seller_i < 0:
-        st.warning("TA summary needs a Seller column in the TA Invoices sheet.")
-        return
-    seller_col = headers[seller_i]
-    rows = []
-    for seller, group in df.groupby(seller_col, dropna=False):
-        invoice_count = group.iloc[:, invoice_i].replace("", pd.NA).nunique() if invoice_i >= 0 else 0
-        amount = group.iloc[:, amount_i].map(number).sum() if amount_i >= 0 else 0
-        employees = group[(group.iloc[:, empcode_i] != "") | (group.iloc[:, empname_i] != "")].shape[0] if empcode_i >= 0 and empname_i >= 0 else 0
-        statuses = group.apply(lambda r: tenure_status(r, headers), axis=1).value_counts()
-        rows.append({"Seller": seller or "(blank)", "Invoices": invoice_count,
-                     "Invoice Amount": amount, "Employees": employees,
-                     "Tenure Completed": statuses.get("Tenure Completed", 0),
-                     "Replacement": statuses.get("Replacement", 0),
-                     "No Tenure Data": statuses.get("No Tenure Data", 0)})
-    summary = pd.DataFrame(rows).sort_values("Seller", key=lambda s: s.str.lower())
-    a, b, c, d, e = st.columns(5)
-    a.metric("Sellers", len(summary)); b.metric("Invoices", int(summary["Invoices"].sum()))
-    c.metric("Employees", int(summary["Employees"].sum()))
-    d.metric("Tenure Completed", int(summary["Tenure Completed"].sum()))
-    e.metric("Replacement", int(summary["Replacement"].sum()))
-    st.dataframe(summary, use_container_width=True, hide_index=True)
+    df = category["data"]
+    headers = category["headers"]
 
-# %% 13. ORIX SUMMARY AND MONTHLY PIVOT
-# Purpose: Group Orix bill amounts by user and expense month, with a company selector.
+    seller_i = find_column(headers, ["seller", "sellername", "vendor"])
+    invoice_i = find_column(headers, ["invoiceno", "invoicenumber"])
+    amount_i = find_column(headers, ["totalamt", "totalamount", "invoiceamount"])
+    emp_i = find_column(headers, ["empcode", "employeecode", "empid"])
+    status_i = find_column(headers, ["employeestatus", "empstatus"])
+
+    if seller_i < 0:
+        st.warning("Seller column is not available.")
+        return
+
+    seller_col = headers[seller_i]
+
+    rows = []
+
+    for seller, group in df.groupby(seller_col, dropna=False):
+        invoice_count = (
+            group.iloc[:, invoice_i].replace("", pd.NA).nunique()
+            if invoice_i >= 0 else 0
+        )
+
+        amount = (
+            group.iloc[:, amount_i].map(safe_number).sum()
+            if amount_i >= 0 else 0
+        )
+
+        employees = (
+            group.iloc[:, emp_i].replace("", pd.NA).nunique()
+            if emp_i >= 0 else 0
+        )
+
+        completed = replacement = 0
+
+        if status_i >= 0:
+            statuses = group.iloc[:, status_i].astype(str).str.lower()
+            completed = statuses.str.contains("tenure").sum()
+            replacement = statuses.str.contains("replac").sum()
+
+        rows.append({
+            "Seller": seller or "(blank)",
+            "Invoices": invoice_count,
+            "Invoice Amount": amount,
+            "Employees": employees,
+            "Tenure Completed": completed,
+            "Replacement": replacement,
+        })
+
+    summary = pd.DataFrame(rows)
+
+    if summary.empty:
+        st.info("No TA summary data available.")
+        return
+
+    a, b, c, d = st.columns(4)
+
+    a.metric("Sellers", len(summary))
+    b.metric("Invoices", int(summary["Invoices"].sum()))
+    c.metric("Employees", int(summary["Employees"].sum()))
+    d.metric("Invoice Amount", f"{summary['Invoice Amount'].sum():,.2f}")
+
+    st.dataframe(
+        summary,
+        use_container_width=True,
+        hide_index=True
+    )
+
+
+# %% 14. ORIX MONTHLY SUMMARY
+# Purpose: Create a monthly amount summary for Orix invoices.
+
 def parse_expense_month(value) -> Optional[pd.Timestamp]:
-    parsed = pd.to_datetime(str(value), errors="coerce", dayfirst=True)
-    return None if pd.isna(parsed) else pd.Timestamp(parsed.year, parsed.month, 1)
+    parsed = pd.to_datetime(
+        str(value),
+        errors="coerce",
+        dayfirst=True
+    )
+
+    if pd.isna(parsed):
+        return None
+
+    return pd.Timestamp(
+        parsed.year,
+        parsed.month,
+        1
+    )
 
 
 def show_orix_summary(category: dict):
-    df, headers = category["data"], category["headers"]
+    df = category["data"]
+    headers = category["headers"]
+
     user_i = find_column(headers, ["username", "user"])
-    month_i = find_column(headers, ["expensemonth"])
-    amount_i = find_column(headers, ["billamount"])
-    company_i = find_column(headers, ["company"])
+    month_i = find_column(headers, ["expensemonth", "monthofexpense"])
+    amount_i = find_column(headers, ["billamount", "amount", "totalamount"])
+    company_i = find_column(headers, ["company", "companyname"])
+
     if min(user_i, month_i, amount_i) < 0:
-        st.warning("Orix summary needs User Name, Expense Month and Bill Amount columns.")
+        st.warning(
+            "Orix summary requires User, Expense Month and Bill Amount columns."
+        )
         return
+
     work = df.copy()
+
     if company_i >= 0:
-        companies = sorted([v for v in work.iloc[:, company_i].unique() if v])
+        companies = sorted(
+            [v for v in work.iloc[:, company_i].unique() if v]
+        )
+
         if companies:
-            company = st.selectbox("Company", ["All Companies"] + companies)
-            if company != "All Companies":
-                work = work[work.iloc[:, company_i] == company]
+            selected_company = st.selectbox(
+                "Company",
+                ["All Companies"] + companies
+            )
+
+            if selected_company != "All Companies":
+                work = work[
+                    work.iloc[:, company_i] == selected_company
+                ]
+
     work["_User"] = work.iloc[:, user_i].replace("", "(blank)")
     work["_Month"] = work.iloc[:, month_i].map(parse_expense_month)
-    work["_Amount"] = work.iloc[:, amount_i].map(number)
-    work = work.dropna(subset=["_Month"])
-    if work.empty:
-        st.info("No Orix invoices found for this selection.")
-        return
-    pivot = pd.pivot_table(work, index="_User", columns="_Month", values="_Amount", aggfunc="sum", fill_value=0, margins=True, margins_name="Grand Total")
-    pivot.columns = [c.strftime("%b-%y") if isinstance(c, pd.Timestamp) else c for c in pivot.columns]
-    st.dataframe(pivot.reset_index().rename(columns={"_User": "User Name"}), use_container_width=True)
+    work["_Amount"] = work.iloc[:, amount_i].map(safe_number)
 
-# %% 14. EXCEL EXPORT AND SAVE WORKFLOW
-# Purpose: Rebuild an Excel workbook containing all original sheets and current edits.
-# Note: Streamlit's uploaded file is read-only; users download the updated workbook.
+    work = work.dropna(subset=["_Month"])
+
+    if work.empty:
+        st.info("No Orix monthly data found.")
+        return
+
+    pivot = pd.pivot_table(
+        work,
+        index="_User",
+        columns="_Month",
+        values="_Amount",
+        aggfunc="sum",
+        fill_value=0,
+        margins=True,
+        margins_name="Grand Total"
+    )
+
+    pivot.columns = [
+        col.strftime("%b-%y")
+        if isinstance(col, pd.Timestamp)
+        else col
+        for col in pivot.columns
+    ]
+
+    st.dataframe(
+        pivot.reset_index(),
+        use_container_width=True
+    )
+
+
+# %% 15. EXCEL EXPORT
+# Purpose: Export both worksheets with the latest application data.
+
 def build_excel_download() -> bytes:
     output = io.BytesIO()
-    original_sheets = st.session_state.workbook or {}
-    categories = st.session_state.categories or {}
-    with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        written = set()
-        for sheet_name, original_df in original_sheets.items():
-            replacement = next((cat["data"] for cat in categories.values() if cat["sheet"] == sheet_name), original_df)
-            replacement.to_excel(writer, sheet_name=str(sheet_name)[:31], index=False)
-            written.add(sheet_name)
-        for key, category in categories.items():
-            if category["sheet"] not in written:
-                category["data"].to_excel(writer, sheet_name=category["sheet"][:31], index=False)
+
+    with pd.ExcelWriter(
+        output,
+        engine="openpyxl"
+    ) as writer:
+
+        for key, sheet_name in EXPECTED_SHEETS.items():
+            category = st.session_state.categories.get(key)
+
+            if category is not None:
+                category["data"].to_excel(
+                    writer,
+                    sheet_name=sheet_name,
+                    index=False
+                )
+
     return output.getvalue()
 
 
-# %% 15. MAIN PAGE RENDERING
-# Purpose: Render the selected invoice list, search controls, record details and summaries.
+# %% 16. MAIN APPLICATION PAGE
+# Purpose: Display invoice records, search, filters, details and summaries.
+
 st.title(APP_TITLE)
 st.caption("HR Operations Portal")
-if not st.session_state.categories:
-    st.info('Upload your Excel invoice file from the left sidebar to get started.')
-else:
-    if active in CONFIG:
-        category = st.session_state.categories[active]
-        st.subheader(CONFIG[active]["label"])
-        st.caption(f"Source worksheet: {category['sheet']} · {len(category['data'])} records")
-        if active == "ta":
-            add_tab, _ = st.columns([1, 5])
-            with add_tab:
-                with st.popover("＋ Add Candidate", use_container_width=True):
-                    add_candidate(category)
-        search_left, search_right = st.columns([3, 1])
-        with search_left:
-            st.text_input("Invoice Search", key="search_text", placeholder="Search invoice number, name, code, status…")
-        with search_right:
-            search_options = ["All Columns"] + category["headers"]
-            selected_search = st.selectbox("Search in", search_options,
-                                           index=search_options.index(st.session_state.search_column)
-                                           if st.session_state.search_column in search_options else 0)
-            st.session_state.search_column = selected_search
-        filtered = get_filtered_data(category)
-        st.write(f"**{len(filtered)} invoices found** · Select a row below to open full details.")
-        visible_cols = [c for c in category["display_columns"] if c in filtered.columns]
-        if not filtered.empty and visible_cols:
-            st.dataframe(filtered[visible_cols].head(MAX_ROWS), use_container_width=True,
-                         hide_index=True, height=480)
-            row_choices = list(filtered.index)
-            selected_row = st.selectbox("Open invoice details", row_choices,
-                                        format_func=lambda idx: str(filtered.loc[idx, category["link_column"]])
-                                        if category["link_column"] else str(idx))
-            invoice_details(category, int(selected_row))
-        else:
-            st.info("No record found.")
-    elif active == "tasum" and "ta" in st.session_state.categories:
-        st.subheader("TA-Invoice Summary")
-        show_ta_summary(st.session_state.categories["ta"])
-    elif active == "sum" and "orix" in st.session_state.categories:
-        st.subheader("Orix Summary")
-        show_orix_summary(st.session_state.categories["orix"])
 
-# %% 16. DOWNLOAD UPDATED EXCEL WORKBOOK
-# Purpose: Let the user save the updated data locally after editing or adding invoices.
+if not st.session_state.categories:
+    st.info(
+        "Upload your Excel invoice workbook from the left sidebar to get started."
+    )
+
+else:
+    active = st.session_state.active_category
+    category = st.session_state.categories[active]
+
+    st.subheader(EXPECTED_SHEETS[active])
+
+    st.caption(
+        f"Source worksheet: {category['sheet']} | "
+        f"Total records: {len(category['data'])}"
+    )
+
+    if active == "ta":
+        with st.popover("＋ Add Candidate"):
+            add_candidate(category)
+
+    tab1, tab2 = st.tabs(
+        ["Invoice Records", "Summary"]
+    )
+
+    with tab1:
+        left, right = st.columns([3, 1])
+
+        with left:
+            st.text_input(
+                "Search Invoices",
+                key="search_text",
+                placeholder="Search invoice number, employee, seller, status..."
+            )
+
+        with right:
+            search_options = ["All Columns"] + category["headers"]
+
+            search_key = f"search_column_{active}"
+
+            if search_key not in st.session_state:
+                st.session_state[search_key] = "All Columns"
+
+            st.selectbox(
+                "Search In",
+                search_options,
+                key=search_key
+            )
+
+        filtered = get_filtered_data(category)
+
+        st.write(
+            f"**{len(filtered)} records found**"
+        )
+
+        if not filtered.empty:
+            visible = filtered[
+                category["display_columns"]
+            ].head(MAX_ROWS)
+
+            st.dataframe(
+                visible,
+                use_container_width=True,
+                hide_index=True,
+                height=500
+            )
+
+            row_choices = list(filtered.index)
+
+            selected_row = st.selectbox(
+                "Open Invoice Details",
+                row_choices,
+                format_func=lambda idx: str(
+                    filtered.loc[idx, category["link_column"]]
+                ) if category["link_column"] else str(idx)
+            )
+
+            invoice_details(
+                category,
+                int(selected_row)
+            )
+
+        else:
+            st.info("No records found for the selected search or filters.")
+
+    with tab2:
+        if active == "ta":
+            show_ta_summary(category)
+        else:
+            show_orix_summary(category)
+
+
+# %% 17. DOWNLOAD UPDATED EXCEL WORKBOOK
+# Purpose: Download the updated TA and Orix worksheets.
+
 if st.session_state.categories:
     st.divider()
+
     st.subheader("Save Updated Workbook")
-    st.caption("Download the workbook after making changes. The original uploaded file is not overwritten automatically.")
+
+    st.caption(
+        "Download your updated Excel workbook to save all changes."
+    )
+
     try:
         excel_bytes = build_excel_download()
-        base_name = re.sub(r"\.[^.]+$", "", st.session_state.filename or "Invoice_Status")
-        st.download_button("⬇ Download Updated Excel", data=excel_bytes,
-                           file_name=f"{base_name}_updated.xlsx",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                           type="primary")
-    except Exception as exc:
-        st.error(f"Could not prepare the Excel download: {exc}")
 
-# %% 17. FOOTER AND USAGE NOTE
-# Purpose: Clarify that the application keeps edits in its current Streamlit session.
+        base_name = re.sub(
+            r"\.[^.]+$",
+            "",
+            st.session_state.filename or "Invoice_Status"
+        )
+
+        st.download_button(
+            "⬇ Download Updated Excel",
+            data=excel_bytes,
+            file_name=f"{base_name}_updated.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            type="primary"
+        )
+
+    except Exception as exc:
+        st.error(
+            f"Could not prepare Excel download: {exc}"
+        )
+
+
+# %% 18. FOOTER
+# Purpose: Display application information and a reminder to download changes.
+
 st.sidebar.divider()
-st.sidebar.caption("Invoice Status · Python / Streamlit Edition")
-st.sidebar.caption("Remember to download the updated Excel workbook before closing the session.")
+st.sidebar.caption("Invoice Status | Python + Streamlit")
+st.sidebar.caption(
+    "Download the updated workbook before closing your session."
+)
