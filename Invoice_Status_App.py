@@ -692,4 +692,3 @@ st.caption(
     "Invoice Status Application | Built with Python, "
     "Streamlit and Pandas"
 )
-```
