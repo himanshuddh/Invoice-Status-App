@@ -1,4 +1,3 @@
-```python
 # =============================================================================
 # INVOICE STATUS APPLICATION
 # Python + Streamlit Application
